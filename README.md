@@ -1,71 +1,164 @@
-# writing/ —— 技术写作规范与例子库
+# writing —— 技术写作规范与审稿工具
 
-本目录是工作区中所有技术文档、源码剖析、实验报告与文案表达的统一规范中枢。
+本仓库保存技术中文写作的母本规范、六个场景的增量规范、句子级反例库，以及把规范落到日常写作的命令行工具 `ws`。规范覆盖技术研读、源码剖析、实验与交接报告、评审文档、汇报文案、代码注释、内核邮件七类产物。
 
----
+`ws` 把规范拆成四个动作：动笔前取简纲（`ws brief`），写完做机械检查（`ws check`），交付前让独立模型按三层规范审稿（`ws review`），审稿通过后把成稿收进本机范文库（`ws sample`）。工具只用 Python 3 标准库，没有第三方依赖。
 
-## 目录组织
+## 安装
+
+`sigmanature/.agents` 用 git submodule 引用本仓库，路径固定为 `~/.agents/writing`。`AGENTS.md`、`text-style-registry.json`、`hooks/report-gate/hook.py` 与 `~/.local/bin/ws` 都按这个路径工作，所以安装位置不要改。
+
+```bash
+# 方式一：作为 .agents 的 submodule 取下来
+git -C ~/.agents submodule update --init writing
+
+# 方式二：单独 clone 到同一个路径
+git clone https://github.com/sigmanature/writing.git ~/.agents/writing
+
+# 命令行入口
+ln -sfn ~/.agents/writing/tools/ws.py ~/.local/bin/ws
+
+# 验证：能打印出简纲即安装成功
+ws brief tech-study | head -20
+```
+
+## 审稿模型的配置
+
+`ws review` 与 `ws natural` 把稿件、三层规范拼成提示词，发往一个 Gemini `generateContent` 兼容端点，模型密钥放在请求头 `x-goog-api-key`。端点、模型名、密钥按下面的顺序解析，先命中先用：
+
+1. 环境变量；
+2. 本机配置文件 `~/.config/agents/model-api.json`；
+3. 公共默认端点 `https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent`。端点有默认值，密钥没有默认值，必须自己配。
+
+环境变量共五个，审稿与复核各有一套思考预算：
+
+| 变量 | 含义 | 默认 |
+|---|---|---|
+| `WRITING_REVIEW_MODEL` | 端点接收的模型名，替换 URL 里的 `{model}` | `gemini-3.8-flash` |
+| `WRITING_REVIEW_URL` | 端点模板，`{model}` 会被替换 | 公共 Gemini 端点 |
+| `WRITING_REVIEW_API_KEY` | 模型密钥 | 无 |
+| `WRITING_REVIEW_THINKING` | 初审的思考预算（token），0 表示关闭 | `0` |
+| `WRITING_VERIFY_THINKING` | 复核的思考预算，复核要核对理由与事实的先后，留一点预算 | `1024` |
+
+环境变量在非交互 shell、cron 和 agent 子进程里经常拿不到，日常使用把配置写进文件更稳：
+
+```json
+{
+  "gemini_url": "https://<你的网关>/gemini/models/{model}:generateContent",
+  "gemini_auth_provider": "Mify-Google",
+  "api_key_env": "MIFY_API_KEY"
+}
+```
+
+- `gemini_url` 对应 `WRITING_REVIEW_URL`，写成含 `{model}` 占位符的完整 URL；
+- `gemini_auth_provider` 取值为 opencode 认证文件 `~/.local/share/opencode/auth.json` 里的 provider 名，`ws` 从该条目读出 key；
+- `api_key_env` 取值为一个环境变量名，`ws` 从环境里读出 key。它与 `gemini_auth_provider` 二选一，两者都配时环境变量优先；
+- 端点必须接受 Gemini 的 `generateContent` 请求体与 `x-goog-api-key` 头。只讲 OpenAI 兼容协议（`/v1/chat/completions`）的网关不能直接填进 `WRITING_REVIEW_URL`。
+
+改完配置做一次连通性验证，本文件本身就是用这条命令审的：
+
+```bash
+ws review handoff-doc README.md
+```
+
+返回码：`0` 无 blocker 与 major，`1` 有 major，`2` 有 blocker，`3` 调用失败（配置或网络问题）。
+
+## 日常流程
+
+四步走完一篇稿子，每一步都是一条 `ws` 命令，调用记录追加在 `~/.cache/writing/ws.log`，用 `ws log` 回看。
+
+**动笔前取简纲**。`ws brief <场景>` 打印母本全文、该场景的增量规范、相关正反例，本地有范文时再附带范文：
+
+```bash
+ws brief handoff-doc
+```
+
+**写完做机械检查**。`ws check <file.md>` 只认固定句式，捕捉倒装补丁、后置理由、否定式对照、冒号拼接、标题设问与二次概括、配图未锚定、超长段落。它覆盖的是这些固定句式；判断稿件整体是否符合规范，要看下一步的审稿。
+
+```bash
+ws check /path/to/draft.md
+```
+
+**交付前审稿**。`ws review <场景> <file.md>` 让独立模型按母本、场景规范、反例库审一遍，再逐条复核：理由后置的条目先核对事实与理由谁在前，引不到原句的条目剔除。复核失败时保留初审意见，不吞问题。
+
+```bash
+ws review handoff-doc /path/to/draft.md
+```
+
+处理方式：blocker 与 major 逐条回原文核对，成立的改掉，最多复审两轮；minor 自行取舍。`ws natural` 是配套的语感审阅，按句、段、全文三级读，不引用规则，只回答哪里需要回读、哪里不像人话：
+
+```bash
+ws natural handoff-doc /path/to/draft.md --level all
+```
+
+**归档成稿**。稿子审干净、作者本人认可之后，收进本机范文库，供后续审稿做语感参照：
+
+```bash
+ws sample add /path/to/final.md --scene handoff-doc \
+  --source "16KB 大页整机收益报告" \
+  --note "标题给结论，段落按事实→判断起手"
+```
+
+本仓库自己的文档同样走这条路：`README.md`、`scenes/*.md` 改动后都执行 `ws review handoff-doc <file>`，规则文档与规范一起受检。
+
+## 目录结构
 
 ```text
 writing/
-├── STANDARD.md          # 核心母本（正向流水线 + 原地具象化 + R1/R2/R3 + U6~U13 清单）
-├── EXAMPLES.tsv         # 持续演进的例子库（机器读写，按规则 ID 索引）
-├── eval/                # 带标签评测集（ws eval 用）
-│   └── tech-study.tsv
-├── scenes/              # 场景特定增量规范
-│   ├── tech-study.md    # 源码研读 / 算法剖析
-│   └── handoff-doc.md   # 交接文档 / 实验报告
+├── STANDARD.md          # 母本：叙事引擎、R1~R3、U6~U15 核查清单
+├── EXAMPLES.tsv         # 句子级反例库，按规则 ID 索引
+├── scenes/              # 六个场景的增量规范
+├── eval/                # 带标签评测集，ws eval 用
+├── lib/agent_api.py     # 端点与凭据解析（独立成仓后自带一份）
 ├── tools/
-│   ├── ws.py            # 命令行入口（brief / check / review / eval / log / add / examples / stats）
-│   └── review.py        # 独立模型审稿：拼提示词、初审、复核
-└── README.md            # 本文件
+│   ├── ws.py            # 命令行入口
+│   ├── review.py        # 审稿：拼提示词、初审、复核
+│   ├── natural.py       # 语感审阅：句级、段级、全文级
+│   └── samples.py       # 本机人写范文库
+└── examples/            # 本机范文库（.gitignore 忽略，见下节）
 ```
 
----
+## 本机人写范文库
 
-## 核心工作流
+反例库回答“这一句为什么坏”，答不了“整篇人写的报告长什么样”。`examples/` 补这一层：把审稿通过、作者认可的完整文档留在本地，审稿与语感审阅时作为参照层注入。
 
-四步，每步都是一条 `ws` 命令（`ws` 是 `~/.local/bin/ws`，指向 `tools/ws.py`）。每次调用都会往 `~/.cache/writing/ws.log` 追加一行记录，用 `ws log` 查看。
+- **位置**：默认 `~/.agents/writing/examples/`，用环境变量 `WRITING_SAMPLES_DIR` 可以改到别处。
+- **结构**：`examples/index.tsv` 记 `id / scene / file / source / note / date` 六列，正文按 `examples/<场景>/<日期>-<文件名>.md` 存放，由 `ws sample add` 复制生成。
+- **隐私边界**：`examples/` 在 `.gitignore` 里，正文只在安装者自己的机器上，不进版本库、不随 clone 扩散。收自己的真实报告、收同事给的稿子都不构成泄露。
+- **使用边界**：范文只作语感参照，审稿提示词明确要求不照抄内容、不把范文里的领域事实带进稿件，也不会升级成规则；同一类写法在范文里反复出现，才按 `STANDARD.md` 第 6 节的机制抽象成规则。
+- **管理**：`ws sample list` 列出已收文档，`ws sample rm S001` 删掉编号与正文文件，`ws sample add` 时用 `--note` 写清为什么拿它当参照。
 
-### 1. 动笔前：`ws brief <scene>`
-输出完整规则，三部分：`STANDARD.md` 全文、`scenes/<scene>.md`、例子库里该场景的正反例。
-场景名：`tech-study`、`handoff-doc`、`report-ppt`、`technical-review`、`code-comment`、`kernel-email`。
+`git clean -xfd` 会连同 `examples/` 一起清掉。这个目录放的是不可再生的人工整理成果，值得单独备份，或者把 `WRITING_SAMPLES_DIR` 指到仓库之外的路径。
 
-### 2. 写完后：`ws check <file.md>`
-机械检查，只认固定句式，通过不等于符合规范：
-- 倒装补丁（“为什么……呢？因为……”“。这是因为”“。之所以……是因为”），报 BLOCKER；
-- 疑似后置理由（“，是为了”“原因是”“这样写避免”“有 N 个收益”），报 MINOR；
-- 否定式对照（“不是……而是”“而不是”“而非”“并非”“不在……而在”），报 MINOR，由作者确认是不是对照修辞（U11）；
-- 配图在正文里没有被指认，报 MAJOR；
-- 单行超过 350 字符，报 MINOR。
+## 规则与例子的演进
 
-### 3. 交付前：`ws review <scene> <file.md>`
-独立模型按三层规范审稿：通用规范（`STANDARD.md` 全文）、场景规范、例子库。分两步：
-1. 初审：输出一张表，列为等级、层、位置、原句、违反的规则、建议改法。
-2. 复核：同一模型逐条回头核对初审意见，对“理由后置”的条目先做顺序核对（被解释的事实在前还是理由在前），不成立的剔除，并列出剔除理由。复核失败时保留全部初审意见。`--no-verify` 可以跳过复核。
+规范按三层生长，每层都有明确的入库动作：
 
-- 退出码：复核后有 blocker 为 2，有 major 为 1，其余为 0，调用失败为 3。
-- 处理方式：blocker 和 major 逐条核对原句，成立的改掉；最多复审两轮；minor 自行取舍。复核后仍可能有误报，每条仍要回到原文核对。
-- 模型默认 `gemini-3.8-flash`（沿用原 report-gate）。环境变量：`WRITING_REVIEW_MODEL`、`WRITING_REVIEW_URL`、`WRITING_REVIEW_API_KEY`（默认读 opencode 的 `auth.json`）、`WRITING_REVIEW_THINKING`（初审思考预算，默认 0）、`WRITING_VERIFY_THINKING`（复核思考预算，默认 1024）。
-- 审稿提示词里有一段“审阅补充提示”（后置补丁的变体、规范外泄、图文脱节、概念悬空），在 `tools/review.py` 的 `HINTS` 常量里，还没有写进 `STANDARD.md`。
+1. **句子级反例**。用户或评审指出任何一处文案问题时，提取 `before / why_bad / after / pattern` 四要素追进反例库：
 
-### 3b. 度量：`ws eval <scene>` 与 `ws log`
-- `ws eval tech-study`：在 `eval/tech-study.tsv` 的带标签评测集上跑一遍审稿，分别给出初审和复核后的召回率（有问题的句子被标出的比例）、误报率（没问题的句子被误标的比例）、精确率，并列出漏标和误标的编号。
-- 评测集的标签来自人工判断：`bad` 是确认有问题的句子（改写前的原句），`ok` 是确认没问题的句子（改写后的正向写法和陈述事实的否定句）。新发现的问题句子应追加进去，用户判定为误报的也应追加为 `ok`。
-- 评测集是一段一段孤立的短句，对应的是“句子本身能不能判对”。整章长文里的误报率要另看：`ws log` 里每次 `review` 都记录了初审条数（`raw_total`）和复核剔除条数（`dropped`）。
-- 评测集只有几十条，数字会随模型随机性波动；调提示词时不要用评测集里的句子做针对性修改，否则召回率会虚高。
+   ```bash
+   ws add --rule U15 --scene handoff-doc \
+     --before "## zram 为什么能省内存？" \
+     --why "标题设问，读者扫目录拿不到结论" \
+     --after "## 同值页短路省下的内存" \
+     --pattern "[标题 = 对象 + 机制/结论短语]" \
+     --source "评审记录 2026-12-18"
+   ```
 
-### 4. 长效演进：`ws add`
-凡是用户指出的任何文案或推导问题，必须提取出要素追加进库：
+2. **硬规则**。同一类失败模式累计出现三次以上，抽象成 `STANDARD.md` 里的一条 U 规则或场景增量，每条规则下最多保留五个对比例子。
+3. **本机范文**。成稿进 `examples/`，只在本地生效，不参与规则升级，除非同一类写法反复出现。
+
+改动提示词或规则后用评测集看效果，数字有波动，不要拿评测集里的句子做针对性修改：
+
 ```bash
-python3 ~/.agents/writing/tools/ws.py add \
-  --rule <U2|R1|R2|R3|U6|U11> \
-  --scene <tech-study|handoff-doc> \
-  --before "<AI 糟糕写法>" \
-  --why "<坏在哪里>" \
-  --after "<人类工程师改写>" \
-  --pattern "<提炼句式模板>" \
-  --source "<文件来源>"
+ws eval tech-study          # 召回率、误报率、精确率，分初审与复核两段
+ws stats                    # 规则与例子的覆盖情况
 ```
 
-当某类反例累计出现 $\ge 3$ 次时，必须升级写入 `STANDARD.md` 或对应 `scenes/` 文件中。
+## 与 .agents 仓库的关系
+
+本仓库原先位于 `sigmanature/.agents` 的 `writing/` 目录，2026-12 抽成独立仓库，`.agents` 用 submodule 引用，路径仍是 `~/.agents/writing`，历史提交随抽取一并保留。
+
+- 在 `~/.agents/writing` 里的改动只属于本仓库，提交与推送都在这个目录内完成；
+- `.agents` 记录的是一个 commit 指针，`writing/` 有新提交后要在 `.agents` 里 `git add writing && git commit`，指针才会跟上去；
+- 换机器时用 `git -C ~/.agents submodule update --init --recursive` 一并取下来，漏掉这一步，`.agents` 里只会留下一个空目录。
