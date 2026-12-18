@@ -174,6 +174,7 @@ def cmd_check(path_str: str) -> int:
     heading_patterns = [
         (re.compile(r"[？?]\s*$"), "标题写成问句（U15）：改成对象 + 结论的事实短语；review tracker 等开放问题清单可保留问句"),
         (re.compile(r"(是什么|什么是|怎么回事)"), "标题用释义句式（U15）：改成对象 + 该节给出的事实"),
+        (re.compile(r"(为什么|为何)"), "标题设问（U15）：把“为什么”换成原因本身"),
         (re.compile(r"一句话"), "标题用“一句话”点题（U15）：改成事实短语"),
     ]
     summarize_patterns = [
