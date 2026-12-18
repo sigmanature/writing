@@ -21,11 +21,34 @@ import time
 import urllib.request
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / "lib"))
-import agent_api  # noqa: E402
+HERE = Path(__file__).resolve().parent
+WRITING_DIR = HERE.parent
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))     # 同目录模块：经符号链接调用时也能导入
 
-WRITING_DIR = Path(__file__).resolve().parent.parent
+
+def _load_agent_api():
+    """模型端点与凭据的解析模块，仓库自带一份在 lib/ 下。
+
+    查找顺序：环境变量 AGENT_API_LIB -> 本仓库 lib/ -> 宿主 .agents 仓库的 lib/。
+    后两者兼容两种部署：独立 clone，以及被 .agents 以 submodule 引用。
+    """
+    candidates = []
+    env = os.environ.get("AGENT_API_LIB")
+    if env:
+        candidates.append(Path(env).expanduser())
+    candidates += [WRITING_DIR / "lib", Path.home() / ".agents" / "lib"]
+    for cand in candidates:
+        if (cand / "agent_api.py").is_file():
+            sys.path.insert(0, str(cand))
+            break
+    import agent_api
+    return agent_api
+
+
+agent_api = _load_agent_api()
+import samples  # noqa: E402
+
 STANDARD_FILE = WRITING_DIR / "STANDARD.md"
 EXAMPLES_FILE = WRITING_DIR / "EXAMPLES.tsv"
 SCENES_DIR = WRITING_DIR / "scenes"
@@ -55,6 +78,7 @@ HINTS = """## 审阅补充提示
 4. 图文脱节：正文用到的变量或区间，图里找不到对应位置，或图里的元素正文从未点名。
 5. 概念悬空：一句话里连续出现多个未解释的符号或字段名。
 6. 承接断裂：冒号或逗号把两个判断硬接在一起，前一句没有引出后一句。典型是“动作 + 冒号 + 判断”，例如“协助完成这项工作里的测试：小样本冷启动数据波动大”——冒号后没有解释“测试”，而是另起一个判断。判断方法：冒号前的成分（测试/实验/分析/工作）是否被后文解释、列举或定义？如果后文是结论或现象，改成句号另起一句，并用“测试中观察到”“据此”“然而”“因此”承接（U14）。
+7. 标题设问与二次概括（U15）：小标题写成问句或释义句（“X 是什么”“为什么 Y”“Z 到底怎么回事”），或正文用“一句话说就是”“简单来说”把已经讲过的内容再压成一句口号。标题改成对象加结论的事实短语；章末小结要给出新的合成结论（总量、取舍、边界），复述上一段就删掉。开放问题清单（review tracker、待答问题表）里的问句属于内容，不报。
 
 每条问题都要能指到稿子里的原句。拿不准是不是问题时，宁可不报。"""
 
@@ -68,7 +92,7 @@ OUTPUT_FORMAT = """## 输出格式
   - blocker：违反通用规范的核心原则（后置补丁、概念悬空、推导跳步、图文两张皮），或违反场景规范里“严禁/禁止”的条目；
   - major：违反通用规范第 4 节核查清单的某一项，或场景规范里“必须”的条目；
   - minor：措辞、句子过长、可读性。
-- 层：通用 / 场景 / 例子库（稿中的句式与某个例子的反例相同时，写例子编号）。
+- 层：通用 / 场景 / 例子库 / 范文（稿中的句式与某个例子的反例相同时，写例子编号）。
 - 位置：章节标题或小节号，不写行号。
 - 违反的规则：写规则编号或小节名，如 U11、模式一、T2。
 - 建议改法：一句话说明怎么重排，不要整段重写。
@@ -100,12 +124,16 @@ def build_system_prompt(scene: str) -> str:
             f"✅ {ex.get('after')}"
         )
     examples = "\n\n".join(ex_lines) if ex_lines else "（暂无）"
+    local = samples.prompt_block(scene)
+    layers = 4 if local else 3
+    local_block = f"\n\n# 第四层：本机人写范文\n\n{local}" if local else ""
     return (
         f"{ROLE}\n\n"
-        f"审阅依据分三层，违反哪一层就标哪一层。\n\n"
+        f"审阅依据分{layers}层，违反哪一层就标哪一层。\n\n"
         f"# 第一层：通用规范（STANDARD.md 全文）\n\n{standard}\n\n"
         f"# 第二层：场景规范（{scene}）\n\n{scene_text}\n\n"
-        f"# 第三层：已确认的例子\n\n{examples}\n\n"
+        f"# 第三层：已确认的例子\n\n{examples}"
+        f"{local_block}\n\n"
         f"{HINTS}\n\n{OUTPUT_FORMAT}"
     )
 

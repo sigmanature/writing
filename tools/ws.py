@@ -9,6 +9,9 @@ Subcommands:
   ws review <scene> <file.md>   Independent-model review (+ verification pass): general standard + scene rules + examples
   ws natural <scene> <file.md>  Naturalness pass: no rules, only "where do I stumble / does it sound human" + rewrite
   ws eval <scene>               Measure the reviewer on the labeled set: recall / false-positive rate
+  ws sample add <file.md> --scene <scene>   Keep an approved document in the local human-sample library
+  ws sample list [--scene <scene>]          List local samples
+  ws sample rm <id>                         Remove a local sample and its body file
   ws log [-n N]                 Show the audit log of ws calls
   ws stats                      Inspect rules and example coverage
 """
@@ -24,6 +27,11 @@ import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))   # 同目录模块：经 ~/.local/bin/ws 符号链接调用时也能导入
+
+import samples  # noqa: E402
+
 WRITING_DIR = HERE.parent
 STANDARD_FILE = WRITING_DIR / "STANDARD.md"
 EXAMPLES_FILE = WRITING_DIR / "EXAMPLES.tsv"
@@ -114,6 +122,12 @@ def cmd_brief(scene: str) -> int:
             print(f"  ❌ 典型坏反例: {ex.get('before')}")
             print(f"  ✅ 自然人话:   {ex.get('after')}\n")
 
+    local = samples.prompt_block(scene, budget=6000, max_docs=2)
+    if local:
+        print("\n" + "=" * 70)
+        print("### 4. 本机人写范文（author-approved full documents, local only）\n")
+        print(local)
+
     print("=" * 70)
     return 0
 
@@ -155,6 +169,18 @@ def cmd_check(path_str: str) -> int:
         (re.compile(r"[。；]\s*之所以"), "疑似后置理由（……。之所以……）"),
     ]
 
+    # U15：标题写成问句或释义句，正文回头把已经说过的内容再压成一句口号。
+    # 标题检查只看行首 #，正文检查只看非标题行，两类问题互不重叠。
+    heading_patterns = [
+        (re.compile(r"[？?]\s*$"), "标题写成问句（U15）：改成对象 + 结论的事实短语；review tracker 等开放问题清单可保留问句"),
+        (re.compile(r"(是什么|什么是|怎么回事)"), "标题用释义句式（U15）：改成对象 + 该节给出的事实"),
+        (re.compile(r"一句话"), "标题用“一句话”点题（U15）：改成事实短语"),
+    ]
+    summarize_patterns = [
+        (re.compile(r"(用一句话说|一句话说就是|一句话总结|一句话概括)"), "正文强行二次概括（U15）：读者已经读过，删掉概括句，用结论推进下一步"),
+        (re.compile(r"(简单来说|简而言之)"), "正文概括提示语（U15）：确认是否在重复已经说过的内容"),
+    ]
+
     for idx, line in enumerate(lines, 1):
         stripped = line.strip()
         if stripped.startswith("```"):
@@ -172,6 +198,16 @@ def cmd_check(path_str: str) -> int:
         for pat, desc in contrast_patterns:
             if pat.search(line):
                 issues.append({"level": "MINOR", "line": str(idx), "desc": desc + "：确认是否对照修辞，是则直接陈述 Y（U11）", "text": stripped[:80]})
+
+        if re.match(r"#{1,6}\s", stripped):
+            for pat, desc in heading_patterns:
+                if pat.search(stripped):
+                    issues.append({"level": "MINOR", "line": str(idx), "desc": desc, "text": stripped[:80]})
+                    break
+            continue
+        for pat, desc in summarize_patterns:
+            if pat.search(line):
+                issues.append({"level": "MINOR", "line": str(idx), "desc": desc, "text": stripped[:80]})
 
         # U14：冒号后话题断裂（动作 + 冒号 + 判断）。冒号后若不是列举/定义/引用，而是另起判断，要求句号+承接语。
         colon = re.search(r"(测试|实验|分析|排查|评估|验证|改造|优化|调研|观察|工作)[：:]\s*(.+)", line)
@@ -213,7 +249,7 @@ def cmd_check(path_str: str) -> int:
 
     print(f"=== ws check: {target.name} ===")
     if not issues:
-        print("PASS: 未发现机械违规项（无倒装补丁、无后置理由、无否定式对照、无未锚定图示）。")
+        print("PASS: 未发现机械违规项（无倒装补丁、无后置理由、无否定式对照、无标题设问、无二次概括、无未锚定图示）。")
         LAST_SUMMARY.update(blocker=0, major=0, minor=0)
         return 0
 
@@ -419,6 +455,42 @@ def cmd_stats() -> int:
     return 0
 
 
+def cmd_sample(args: argparse.Namespace) -> int:
+    """本机人写范文库：收、列、删。内容只留在本机，不进仓库。"""
+    if args.sample_cmd == "add":
+        try:
+            row = samples.add(Path(args.file), args.scene, source=args.source or "", note=args.note or "")
+        except Exception as exc:  # noqa: BLE001
+            sys.stderr.write(f"Error: {exc}\n")
+            return 1
+        print(f"已收入范文库 [{row['id']}] {row['file']}")
+        print(f"  场景: {row['scene']} | 出处: {row['source'] or '-'} | 参照理由: {row['note'] or '-'}")
+        print(f"  索引: {samples.index_path()}")
+        print("  这份文件只在本机存在（examples/ 已被仓库忽略），换机器不会跟着走。")
+        return 0
+
+    if args.sample_cmd == "list":
+        rows = samples.load_index()
+        if args.scene:
+            rows = [r for r in rows if r["scene"] == args.scene]
+        if not rows:
+            print(f"（范文库为空：{samples.samples_dir()}）")
+            return 0
+        print(f"=== 本机人写范文库：{samples.describe()} ===")
+        for r in rows:
+            print(f"[{r['id']}] {r['scene']:14s} {r['date']}  {r['file']}")
+            if r.get("note"):
+                print(f"      参照理由: {r['note']}")
+        return 0
+
+    if args.sample_cmd == "rm":
+        ok, msg = samples.remove(args.sample_id)
+        print(msg)
+        return 0 if ok else 1
+
+    return 1
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Writing Standards CLI")
     subparsers = parser.add_subparsers(dest="subcmd", required=True)
@@ -471,6 +543,19 @@ def main() -> int:
     # stats
     subparsers.add_parser("stats", help="查看统计数据")
 
+    # sample
+    p_smp = subparsers.add_parser("sample", help="本机人写范文库：收、列、删（只存本机，不进仓库）")
+    smp_sub = p_smp.add_subparsers(dest="sample_cmd", required=True)
+    smp_add = smp_sub.add_parser("add", help="把评审通过的成稿收进范文库")
+    smp_add.add_argument("file", help="成稿 .md 路径")
+    smp_add.add_argument("--scene", required=True, choices=SCENE_NAMES, help="场景名称")
+    smp_add.add_argument("--source", default="", help="出处（项目/评审轮次，可留空）")
+    smp_add.add_argument("--note", default="", help="为什么拿它当参照，例如“标题与段落起手符合人手写习惯”")
+    smp_list = smp_sub.add_parser("list", help="列出范文")
+    smp_list.add_argument("--scene", default=None, choices=SCENE_NAMES, help="只看某个场景")
+    smp_rm = smp_sub.add_parser("rm", help="删除范文及其正文文件")
+    smp_rm.add_argument("sample_id", help="范文编号，如 S001")
+
     args = parser.parse_args()
 
     t0 = time.time()
@@ -493,11 +578,11 @@ def main() -> int:
         return cmd_examples(args.rule, args.n)
     elif args.subcmd == "stats":
         return cmd_stats()
+    elif args.subcmd == "sample":
+        return cmd_sample(args)
     if args.subcmd in ("brief", "check", "review", "eval", "add"):
         log_event(args.subcmd, getattr(args, "scene", None), getattr(args, "file", None), rc, time.time() - t0)
     return rc
-
-    return 0
 
 
 if __name__ == "__main__":

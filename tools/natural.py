@@ -11,9 +11,15 @@ from __future__ import annotations
 
 import csv
 import re
+import sys
 from pathlib import Path
 
+HERE = Path(__file__).resolve().parent
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
+
 import review as rv
+import samples
 
 WRITING_DIR = Path(__file__).resolve().parent.parent
 EXAMPLES_FILE = WRITING_DIR / "EXAMPLES.tsv"
@@ -89,19 +95,26 @@ def load_ear_examples() -> list[dict[str, str]]:
     return [r for r in rows if str(r.get("rule", "")).upper().startswith("EAR")]
 
 
-def build_system(base: str) -> str:
+def build_system(base: str, scene: str) -> str:
+    parts = [base]
     examples = load_ear_examples()
-    if not examples:
-        return base
-    blocks = []
-    for ex in examples:
-        blocks.append(
-            f"[{ex.get('id')}]\n"
-            f"❌ {ex.get('before')}\n"
-            f"为什么卡：{ex.get('why_bad')}\n"
-            f"✅ {ex.get('after')}"
+    if examples:
+        blocks = []
+        for ex in examples:
+            blocks.append(
+                f"[{ex.get('id')}]\n"
+                f"❌ {ex.get('before')}\n"
+                f"为什么卡：{ex.get('why_bad')}\n"
+                f"✅ {ex.get('after')}"
+            )
+        parts.append("# 语感对照（按类比判断，不要套规则）\n\n" + "\n\n".join(blocks))
+
+    local = samples.prompt_block(scene, budget=8000, max_docs=1)
+    if local:
+        parts.append(
+            "# 语感参照：本机人写范文\n\n读它的标题起法、段落起手、事实与判断的先后，不要抄内容。\n\n" + local
         )
-    return base + "\n\n# 语感对照（按类比判断，不要套规则）\n\n" + "\n\n".join(blocks)
+    return "\n\n".join(parts)
 
 
 def build_outline(draft: str) -> str:
@@ -143,12 +156,12 @@ def review(scene: str, path: Path, level: str = "all", thinking: int = 1024) -> 
     draft = path.read_text(encoding="utf-8")
     parts: list[tuple[str, str]] = []
     if level in ("sentence", "all"):
-        parts.append(("句级", rv.call_model(build_system(SENTENCE), draft, thinking=thinking)))
+        parts.append(("句级", rv.call_model(build_system(SENTENCE, scene), draft, thinking=thinking)))
     if level in ("paragraph", "all"):
-        parts.append(("段级", rv.call_model(build_system(PARAGRAPH), draft, thinking=thinking)))
+        parts.append(("段级", rv.call_model(build_system(PARAGRAPH, scene), draft, thinking=thinking)))
     if level in ("doc", "all"):
         outline = build_outline(draft)
-        parts.append(("全文级", rv.call_model(build_system(DOC), outline, thinking=thinking)))
+        parts.append(("全文级", rv.call_model(build_system(DOC, scene), outline, thinking=thinking)))
     return "\n\n".join(f"### {name}\n{text}" for name, text in parts if text)
 
 
