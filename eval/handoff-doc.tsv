@@ -1,0 +1,5 @@
+id	label	kind	text	note
+H01	bad	后置理由	两个长度各占 16 位，是为了让 SeqDef 保持 8 字节。	handoff-doc 召回率对照项（STANDARD 已确认反例）
+H02	ok	工作区绝对路径	实验根目录（本机产物位置，供复核；交接时替换这一行即可）：/home/user/workspace/.worklog/run_20261202。	用户判定误报：工作区 AGENTS 要求绝对路径，便于跨会话直接复核
+H03	ok	工作区绝对路径	cd /home/user/workspace/.worklog/run_20261202	用户判定误报：可执行命令必须给出可直接复制的工作目录
+H04	ok	产物文件名	配置：config_v3_cancel_nomp_2r.json、config_v3_cancel_nomp_3r.json、config_v3_nobackoff_nomp_2r.json、config_v3_nobackoff_nomp_3r.json、config_baseline_nomp_5r.json。	用户判定误报：2r/3r/5r 是产物配置的实际轮数命名，不属于临时调试编号
